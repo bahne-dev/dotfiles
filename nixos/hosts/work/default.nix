@@ -8,6 +8,7 @@
     ../../modules/profiles/virtualisation.nix
     ../../modules/profiles/rust.nix
     ../../modules/profiles/moonlight.nix
+    ../../modules/profiles/touchpad-abs.nix
   ];
 
   environment.variables.DIANE_LLM_URL = "http://teodor-gaming-nixos:8080/v1/chat/completions";
