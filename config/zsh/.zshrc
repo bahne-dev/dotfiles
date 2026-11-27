@@ -117,3 +117,20 @@ capsctrl() {
     sudo systemctl start $svc
   }
 }
+
+spirekbd() {
+  local cfg=~/.config/kanata/spire.kbd
+  local bin=$(systemctl cat kanata-default.service | grep -oP '^ExecStart=\K\S+')
+  mkdir -p ${cfg:h}
+  cat > $cfg <<'EOF'
+(defsrc caps lctl h j k l)
+(defalias escctrl (tap-hold 100 100 esc lctrl))
+(deflayer base @escctrl lmet left down up right)
+EOF
+  sudo systemctl stop kanata-default.service
+  {
+    sudo $bin --cfg $cfg
+  } always {
+    sudo systemctl start kanata-default.service
+  }
+}

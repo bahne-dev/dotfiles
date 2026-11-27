@@ -1,0 +1,3 @@
+(defsrc caps lctl h j k l)
+(defalias escctrl (tap-hold 100 100 esc lctrl))
+(deflayer base @escctrl lmet left down up right)
