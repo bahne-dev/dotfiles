@@ -1,4 +1,4 @@
-{ pkgs, ... }: {
-  environment.systemPackages = [ pkgs.moonlight-qt ];
-  hardware.graphics.extraPackages = [ pkgs.intel-media-driver ];
+{pkgs, ...}: {
+  environment.systemPackages = [pkgs.moonlight-qt];
+  hardware.graphics.extraPackages = [pkgs.intel-media-driver];
 }

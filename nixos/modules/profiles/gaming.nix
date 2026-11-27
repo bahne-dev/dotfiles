@@ -2,7 +2,7 @@
   # Everything game-related lives here; only the gaming host imports it.
 
   hardware.i2c.enable = true;
-  users.users.bane.extraGroups = [ "i2c" ];
+  users.users.bane.extraGroups = ["i2c"];
 
   programs.steam = {
     enable = true;
@@ -45,7 +45,7 @@
   };
 
   environment.systemPackages = with pkgs; [
-    ddcutil 
+    ddcutil
 
     mangohud # `mangohud <cmd>` outside Steam too
     protontricks

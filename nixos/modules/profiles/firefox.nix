@@ -12,7 +12,6 @@
   # package rather than set via programs.firefox. That module writes
   # /etc/firefox/policies/policies.json, which every nixpkgs Firefox reads,
   # so it would have leaked into the work browser too.
-
   # Betterfox as *defaults*: a sane baseline that the locked prefs below override.
   # Its user.js is user_pref(...) lines; autoconfig wants defaultPref(...).
   betterfox = pkgs.runCommand "betterfox.cfg" {} ''
@@ -71,9 +70,10 @@
         "uBlock0@raymondhill.net" = force "ublock-origin";
         "tridactyl.vim@cmcaine.co.uk" = force "tridactyl-vim";
         "{446900e4-71c2-419f-a6a7-df9c091e268b}" = force "bitwarden-password-manager";
-        "myallychou@gmail.com" = force "youtube-recommended-videos";                 # Unhook
-        "{17c4514d-71fa-4633-8c07-1fe0b354c885}" = force "hide-youtube-thumbnails";  # domdomegg
+        "myallychou@gmail.com" = force "youtube-recommended-videos"; # Unhook
+        "{17c4514d-71fa-4633-8c07-1fe0b354c885}" = force "hide-youtube-thumbnails"; # domdomegg
         "addon@darkreader.org" = force "darkreader";
+        "{6b733b82-9261-47ee-a595-2dda294a4d08}" = force "yomitan"; # JP popup dictionary -> AnkiConnect
       };
     };
   };
