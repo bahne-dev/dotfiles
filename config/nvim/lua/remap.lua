@@ -50,3 +50,13 @@ vim.keymap.set("n", "<leader>yj", function()
     :format(vim.fn.fnamemodify(root, ":t"), rel, vim.fn.line("."), vim.fn.col(".") - 1)
   vim.fn.setreg("+", url)
 end, { desc = "Copy PyCharm deep link" })
+
+map('n', '<leader>ga', function()
+  vim.cmd('silent !git add -- %')
+  vim.cmd('GitGutter') -- refresh the gutter signs
+end, { desc = '[G]it [A]dd current file' })
+
+map('n', '<leader>gu', function()
+  vim.cmd('silent !git restore --staged -- %')
+  vim.cmd('GitGutter')
+end, { desc = '[G]it [U]nstage current file' })
