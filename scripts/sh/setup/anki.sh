@@ -37,14 +37,30 @@ if ! ac version >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Importing $apkg ..."
-ac importPackage "$(jq -nc --arg p "$apkg" '{path: $p}')" >/dev/null
+find_deck() {
+  ac deckNames | jq -r '[.[] | select(test("kaishi"; "i")) | select(contains("::") | not)][0] // empty'
+}
 
-deck=$(ac deckNames | jq -r '[.[] | select(test("kaishi"; "i")) | select(contains("::") | not)][0] // empty')
+deck=$(find_deck)
 if [[ -z "$deck" ]]; then
-  echo "Imported, but no deck named like 'Kaishi' showed up. Decks:"
-  ac deckNames | jq -r '.[]'
-  exit 1
+  # Not AnkiConnect's importPackage: in 25.11.9.0 (nixpkgs) it uses Anki's legacy
+  # Python importer, which fails on current-format .apkg files (Kaishi 2.4.x)
+  # with an empty error. Passing the file to `anki` hands it to the running
+  # instance's own importer instead.
+  echo "Opening $apkg in Anki — click Import in the dialog ..."
+  anki "$apkg" >/dev/null 2>&1 &
+  for _ in $(seq 300); do # up to 10 min
+    sleep 2
+    deck=$(find_deck)
+    [[ -n "$deck" ]] && break
+  done
+  if [[ -z "$deck" ]]; then
+    echo "No 'Kaishi' deck showed up. Import it via File > Import, then rerun. Decks now:"
+    ac deckNames | jq -r '.[]'
+    exit 1
+  fi
+else
+  echo "Deck already imported, skipping import."
 fi
 echo "Deck: $deck"
 
