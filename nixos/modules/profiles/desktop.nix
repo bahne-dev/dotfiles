@@ -6,6 +6,12 @@
   services.xserver.enable = true;
   services.libinput.enable = true;
 
+  qt = {
+    enable = true;
+    platformTheme = "gnome";
+    style = "adwaita-dark";
+  };
+
   boot.kernelModules = ["typec_displayport"];
 
   programs.hyprland = {
