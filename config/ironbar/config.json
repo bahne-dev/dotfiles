@@ -21,12 +21,24 @@
                 "4": "四",
                 "5": "五"
               },
-              "hidden": ["6", "7", "8", "9", "10"]
+              "hidden": [
+                "6",
+                "7",
+                "8",
+                "9",
+                "10"
+              ]
             },
             {
               "type": "workspaces",
               "name": "ws-btm",
-              "hidden": ["1", "2", "3", "4", "5"],
+              "hidden": [
+                "1",
+                "2",
+                "3",
+                "4",
+                "5"
+              ],
               "name_map": {
                 "6": "六",
                 "7": "七",
@@ -46,14 +58,7 @@
       "type": "script",
       "mode": "poll",
       "interval": 15000,
-      "cmd": "lr bar"
-    },
-    {
-      "name": "dnd",
-      "type": "script",
-      "mode": "poll",
-      "interval": 2000,
-      "cmd": "makoctl mode | grep -q do-not-disturb && echo 静 || true"
+      "cmd": "command -v lr >/dev/null && lr bar || true"
     }
   ],
   "end": [

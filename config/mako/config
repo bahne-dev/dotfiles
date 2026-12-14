@@ -1,6 +1,4 @@
-# ~/dotfiles/config/mako/config
-# Pops out of the bottom of the right-hand ironbar, next to the clock:
-# flush against the bar (right margin 0), same black, no border, no rounding.
+# pops out of the bottom of the right-hand ironbar, flush against it
 font=EVA-Matisse_Standard 16
 background-color=#000000
 text-color=#9D0900
@@ -8,26 +6,18 @@ border-size=0
 border-radius=0
 padding=16,20
 anchor=bottom-right
-# top,right,bottom,left — 0 on the right so it touches the bar
 margin=0,0,16,0
-outer-margin=0
 width=380
 default-timeout=5000
 max-visible=3
+sort=+time
 layer=overlay
 
 [urgency=low]
 default-timeout=3000
 
-# critical: inverted (red block, black text), stays until dismissed
+# critical (lr timer, shutdown warning): red block, stays until dismissed
 [urgency=critical]
 default-timeout=0
 background-color=#9D0900
 text-color=#000000
-
-# deep-work mode: hide everything except critical
-[mode=do-not-disturb]
-invisible=1
-
-[mode=do-not-disturb urgency=critical]
-invisible=0
