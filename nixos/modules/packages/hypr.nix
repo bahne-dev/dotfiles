@@ -4,6 +4,7 @@
     wl-clipboard
     rofi
     libnotify
+    mako # notification daemon (config/mako/config)
     fastfetch
     ironbar
     swww

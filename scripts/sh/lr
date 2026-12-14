@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# lr — learning routine: Attempt → AI → Compare → Explain
+#
+#   lr start [ticket]   new log entry + 30-min attempt timer (resumes if entry exists)
+#   lr status           time left on the attempt timer
+#   lr stop             cancel the attempt timer (done early)
+#   lr check [ticket]   fail unless every field in the entry is filled
+#   lr pr [ticket]      check, then print + copy the Explain block as the PR description
+#   lr week             open the log at the end, for the Friday reread
+#   lr bar              minutes left on the attempt timer, empty if none (for ironbar)
+#
+# ticket defaults to the current git branch name.
+set -euo pipefail
+
+LOG="${LR_LOG:-$HOME/notes/learning-log.md}"
+ATTEMPT_MIN="${LR_ATTEMPT_MIN:-30}"
+UNIT=lr-attempt
+END_FILE="${XDG_RUNTIME_DIR:-/tmp}/lr-attempt-end"
+EDITOR="${EDITOR:-nvim}"
+
+ticket() { echo "${1:-$(git branch --show-current 2>/dev/null || echo untitled)}"; }
+
+ensure_log() { mkdir -p "$(dirname "$LOG")"; touch "$LOG"; }
+
+# body of the entry for a ticket (header line through the line before the next entry)
+entry() {
+  awk -v t="· $1" '
+    /^## / { inside = (substr($0, length($0) - length(t) + 1) == t) }
+    inside' "$LOG"
+}
+
+# lines of the form "- Label:" with nothing after the colon
+empty_fields() { awk '/^- [^:]+:[[:space:]]*$/'; }
+
+cmd_start() {
+  local t; t=$(ticket "${1:-}")
+  ensure_log
+  if [[ -z "$(entry "$t")" ]]; then
+    cat >>"$LOG" <<EOF
+
+## $(date +%F) · $t
+
+### Attempt
+- My guess:
+
+### Compare
+- AI did differently:
+- Why:
+- Next time:
+
+### Explain
+- What changed:
+- Why:
+- What could break:
+- How I checked:
+- Watch in prod:
+EOF
+    systemctl --user stop "$UNIT.timer" 2>/dev/null || true
+    systemd-run --user --quiet --collect --unit="$UNIT" --on-active="${ATTEMPT_MIN}m" \
+      "$(command -v notify-send)" -u critical -a lr \
+      "Attempt time's up" "Write down your best guess for $t, then open Claude Code."
+    echo $(( $(date +%s) + ATTEMPT_MIN * 60 )) >"$END_FILE"
+    echo "lr: new entry for $t, attempt timer ${ATTEMPT_MIN}m"
+  else
+    echo "lr: resuming $t (no timer)"
+  fi
+  "$EDITOR" "+/· ${t//\//\\/}$" "$LOG"
+}
+
+cmd_status() {
+  systemctl --user list-timers "$UNIT.timer" --no-pager --no-legend 2>/dev/null \
+    | awk 'NF { print "lr: " $4 " " $5 " left"; found=1 } END { if (!found) print "lr: no timer running" }'
+}
+
+cmd_bar() {
+  [[ -r $END_FILE ]] || return 0
+  local left=$(( $(<"$END_FILE") - $(date +%s) ))
+  if (( left > 0 )); then echo $(( (left + 59) / 60 )); else rm -f "$END_FILE"; fi
+}
+
+cmd_stop() { rm -f "$END_FILE"; systemctl --user stop "$UNIT.timer" 2>/dev/null && echo "lr: timer stopped" || echo "lr: no timer running"; }
+
+cmd_check() {
+  local t body missing
+  t=$(ticket "${1:-}")
+  ensure_log
+  body=$(entry "$t")
+  [[ -n $body ]] || { echo "lr: no log entry for $t (run: lr start $t)" >&2; return 1; }
+  missing=$(printf '%s\n' "$body" | empty_fields)
+  if [[ -n $missing ]]; then
+    echo "lr: no five sentences, no PR. Still empty in $t:" >&2
+    printf '%s\n' "$missing" >&2
+    return 1
+  fi
+  echo "lr: $t is complete"
+}
+
+cmd_pr() {
+  local t desc
+  t=$(ticket "${1:-}")
+  cmd_check "$t" >/dev/null
+  desc=$(entry "$t" | awk '/^### Explain/ { e=1; next } /^### / { e=0 } e && NF')
+  printf '%s\n' "$desc"
+  if command -v wl-copy >/dev/null; then
+    printf '%s\n' "$desc" | wl-copy && echo "(copied: paste as the PR description)"
+  fi
+}
+
+cmd_week() { ensure_log; "$EDITOR" + "$LOG"; }
+
+case "${1:-}" in
+  start)  shift; cmd_start "$@" ;;
+  status) cmd_status ;;
+  stop)   cmd_stop ;;
+  check)  shift; cmd_check "$@" ;;
+  pr)     shift; cmd_pr "$@" ;;
+  week)   cmd_week ;;
+  bar)    cmd_bar ;;
+  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

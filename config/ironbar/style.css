@@ -43,3 +43,13 @@
     background: var(--black);
     color: var(--red);
 }
+
+#lr label {
+    font-size: 6rem;
+    color: var(--red);
+}
+
+#dnd label {
+    font-size: 4rem;
+    color: var(--red);
+}

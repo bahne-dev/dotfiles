@@ -41,6 +41,20 @@
     }
   ],
   "center": [
+    {
+      "name": "lr",
+      "type": "script",
+      "mode": "poll",
+      "interval": 15000,
+      "cmd": "lr bar"
+    },
+    {
+      "name": "dnd",
+      "type": "script",
+      "mode": "poll",
+      "interval": 2000,
+      "cmd": "makoctl mode | grep -q do-not-disturb && echo 静 || true"
+    }
   ],
   "end": [
     {
