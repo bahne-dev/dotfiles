@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+"""knowledge — keeps a knowledge-edge table for Claude Code.
+
+One writer: `apply` folds events.jsonl into knowledge.md. Everything else
+(hooks, git hooks, the curator, the placement quiz) only appends events.
+
+Subcommands
+  event <kind> <id> [pass|fail] [--note T] [--into ID] [--status S]
+  apply                      fold new events into knowledge.md (+ decay)
+  sync                       read machine tags from recent transcripts, then apply
+  curate                     sync + LLM curator pass over new conversation (background)
+  show [--quiz|--context]    print the table / unverified ids / session context
+  hook-session-start | hook-prompt | hook-post-tool     Claude Code hooks
+  git-pre-commit | git-post-commit                       git hooks
+"""
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+HOME = Path.home()
+KDIR = Path(os.environ.get("KNOWLEDGE_DIR", HOME / ".claude/knowledge"))
+TABLE = KDIR / "knowledge.md"
+CURATOR_PROMPT = KDIR / "curator-prompt.md"
+CMD = str(KDIR / "bin/knowledge")  # the path Claude is told to call (not resolved)
+STATE = Path(os.environ.get(
+    "KNOWLEDGE_STATE",
+    Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "claude-knowledge"))
+EVENTS = STATE / "events.jsonl"
+CURSOR = STATE / "events.cursor"
+SESSIONS = STATE / "sessions.json"
+MARKERS = STATE / "markers.json"
+LOG = STATE / "curator.log"
+DIGEST = STATE / "digest.md"
+
+GUARD = "KNOWLEDGE_CURATOR"          # set in the curator's environment; hooks no-op under it
+DECAY_DAYS = int(os.environ.get("KNOWLEDGE_DECAY_DAYS", "90"))
+CURATE_MIN_BYTES = int(os.environ.get("KNOWLEDGE_CURATE_MIN_BYTES", "4000"))
+DIGEST_MAX_CHARS = 120_000
+
+ID = r"[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)+"
+ID_RE = re.compile(rf"^{ID}$")
+MARKER_RE = re.compile(rf"\bLEARN\(({ID})\)")
+TAGS = [  # (regex, builder) — machine tags Claude prints on their own lines
+    (re.compile(rf"^\s*\[(check|explain) (pass|fail)\]\s+({ID})", re.M),
+     lambda m: {"kind": m[1], "result": m[2], "id": m[3]}),
+    (re.compile(rf"^\s*\[gap\]\s+({ID})", re.M), lambda m: {"kind": "gap", "id": m[1]}),
+    (re.compile(rf"^\s*\[claim\]\s+({ID})", re.M), lambda m: {"kind": "claim", "id": m[1]}),
+    (re.compile(rf"^\s*\[new\]\s+({ID})[ \t]*(?:[—:–-]+[ \t]*(.*))?$", re.M),
+     lambda m: {"kind": "add", "id": m[1], "note": (m[2] or "").strip()}),
+]
+CONTEXT_MARK = "<!-- knowledge-context -->"
+REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+COLS = ["id", "status", "evidence", "last_seen", "last_verified", "note"]
+STATUS_ORDER = {"gap": 0, "unknown": 1, "shaky": 2, "solid": 3}
+KINDS = ["add", "gap", "check", "explain", "claim", "seen", "merge", "drop", "note"]
+
+HEADER = """# Knowledge edge
+
+Managed by `knowledge apply`. Hand edits are fine if you keep the table format;
+they're kept as long as the row stays valid.
+
+- **status**: `solid` (verified, don't explain) · `shaky` (one-line reminder) ·
+  `gap` / `unknown` (explain briefly, mark `LEARN` in code, check at task end)
+- **evidence**: `checked` / `explained` (verified) · `claimed` · `inferred` · `stated`
+- `solid` decays to `shaky` after {decay} days without a check.
+
+"""
+
+
+# ---------- small utils ----------
+
+def today():
+    return dt.date.today().isoformat()
+
+
+def now():
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+@contextmanager
+def locked(name, blocking=True):
+    STATE.mkdir(parents=True, exist_ok=True)
+    f = open(STATE / name, "a+")
+    try:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+    finally:
+        f.close()
+
+
+def load_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def save_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+    os.replace(tmp, path)
+
+
+def write_real(path, text):
+    """Atomic write that keeps stow symlinks intact (writes next to the real file)."""
+    real = Path(os.path.realpath(path))
+    real.parent.mkdir(parents=True, exist_ok=True)
+    tmp = real.with_name(real.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, real)
+
+
+def read_hook_input():
+    try:
+        return json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+
+# ---------- table ----------
+
+def read_table():
+    rows = {}
+    if not TABLE.exists():
+        return rows
+    for line in TABLE.read_text().splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells or cells[0] in ("id", "") or set(cells[0]) <= set("-: "):
+            continue
+        cells += [""] * (len(COLS) - len(cells))
+        row = dict(zip(COLS, cells[:5] + [" / ".join(cells[5:]).strip(" /")]))
+        if ID_RE.match(row["id"]):
+            rows[row["id"]] = row
+    return rows
+
+
+def write_table(rows):
+    lines = [HEADER.format(decay=DECAY_DAYS).rstrip() + "\n",
+             "| " + " | ".join(COLS) + " |",
+             "|" + "---|" * len(COLS)]
+    for r in sorted(rows.values(), key=lambda r: r["id"]):
+        lines.append("| " + " | ".join((r.get(c) or "").replace("|", "/") for c in COLS) + " |")
+    write_real(TABLE, "\n".join(lines) + "\n")
+
+
+def apply_event(rows, e):
+    kind, i = e.get("kind"), e.get("id", "")
+    d = (e.get("ts") or now())[:10]
+    r = rows.get(i)
+
+    def ensure(status="unknown"):
+        nonlocal r
+        if r is None:
+            r = rows[i] = {c: "" for c in COLS}
+            r.update(id=i, status=status, note=e.get("note") or "")
+        return r
+
+    if kind == "add":
+        ensure(e.get("status") or "unknown")
+        if e.get("status") == "gap" and not r["evidence"]:
+            r["evidence"] = "stated"
+        if e.get("note") and not r["note"]:
+            r["note"] = e["note"]
+    elif kind == "gap":
+        ensure()
+        r.update(status="gap", evidence="inferred", last_seen=d)
+    elif kind in ("check", "explain"):
+        ensure()
+        ev = "checked" if kind == "check" else "explained"
+        if e.get("result") == "pass":
+            r.update(status="solid", evidence=ev, last_seen=d, last_verified=d)
+        else:
+            r.update(status="gap", evidence=ev, last_seen=d)
+    elif kind == "claim":
+        ensure()
+        if r["status"] in ("unknown", "gap"):
+            r.update(status="shaky", evidence="claimed")
+        r["last_seen"] = d
+    elif kind == "seen":
+        if r is not None:
+            r["last_seen"] = d
+    elif kind == "merge":
+        into = e.get("into", "")
+        if r is not None and ID_RE.match(into) and into != i:
+            if into not in rows:
+                rows[into] = dict(r, id=into)
+            elif not rows[into]["note"]:
+                rows[into]["note"] = r["note"]
+            del rows[i]
+    elif kind == "drop":
+        rows.pop(i, None)
+    elif kind == "note":
+        ensure()["note"] = e.get("note") or ""
+
+
+def decay(rows):
+    cutoff = dt.date.today() - dt.timedelta(days=DECAY_DAYS)
+    changed = False
+    for r in rows.values():
+        if r["status"] == "solid" and r["last_verified"]:
+            try:
+                if dt.date.fromisoformat(r["last_verified"]) < cutoff:
+                    r["status"] = "shaky"
+                    changed = True
+            except ValueError:
+                pass
+    return changed
+
+
+# ---------- events ----------
+
+def append_events(events, source):
+    good = []
+    for e in events:
+        if not ID_RE.match(e.get("id", "")) or e.get("kind") not in KINDS:
+            continue
+        e = {k: v for k, v in e.items() if v not in (None, "")}
+        e.setdefault("ts", now())
+        e["source"] = source
+        good.append(e)
+    if not good:
+        return 0
+    STATE.mkdir(parents=True, exist_ok=True)
+    with locked("events.lock"):
+        with open(EVENTS, "a") as f:
+            for e in good:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    return len(good)
+
+
+def apply():
+    with locked("apply.lock"):
+        rows = read_table()
+        before = json.dumps(rows, sort_keys=True)
+        done = int(CURSOR.read_text()) if CURSOR.exists() else 0
+        lines = EVENTS.read_text().splitlines() if EVENTS.exists() else []
+        for line in lines[done:]:
+            try:
+                apply_event(rows, json.loads(line))
+            except (json.JSONDecodeError, TypeError):
+                continue
+        decay(rows)
+        if json.dumps(rows, sort_keys=True) != before or not TABLE.exists():
+            write_table(rows)
+        CURSOR.write_text(str(len(lines)))
+    return rows
+
+
+# ---------- transcripts ----------
+
+def extract(path, offset):
+    """Return ([(role, text)], new_offset) for complete JSONL lines after offset."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except (FileNotFoundError, TypeError):
+        return [], offset
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], offset
+    chunk = data[:end + 1]
+    out = []
+    for raw in chunk.splitlines():
+        try:
+            e = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain") or e.get("isMeta"):
+            continue
+        role = e.get("type")
+        if role not in ("user", "assistant"):
+            continue
+        content = (e.get("message") or {}).get("content")
+        texts = []
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [b.get("text", "") for b in content
+                     if isinstance(b, dict) and b.get("type") == "text"]
+        text = "\n".join(t for t in texts if t and CONTEXT_MARK not in t)
+        text = REMINDER_RE.sub("", text).strip()
+        if text:
+            out.append((role, text))
+    return out, offset + len(chunk)
+
+
+def tag_events(dialogue):
+    events = []
+    for role, text in dialogue:
+        if role != "assistant":
+            continue
+        for rx, build in TAGS:
+            events += [build(m) for m in rx.finditer(text)]
+    return events
+
+
+def sync():
+    with locked("sessions.lock"):
+        sessions = load_json(SESSIONS, {})
+        n = 0
+        for sid, s in sessions.items():
+            dialogue, new = extract(s.get("transcript"), s.get("tag_offset", 0))
+            n += append_events(tag_events(dialogue), f"tags:{sid[:8]}")
+            s["tag_offset"] = new
+        save_json(SESSIONS, sessions)
+    apply()
+    return n
+
+
+def pending_bytes(sessions):
+    total = 0
+    for s in sessions.values():
+        try:
+            total += max(0, os.path.getsize(s["transcript"]) - s.get("llm_offset", 0))
+        except (OSError, KeyError, TypeError):
+            pass
+    return total
+
+
+def build_digest(sessions):
+    parts, new_offsets = [], {}
+    for sid, s in sessions.items():
+        dialogue, new = extract(s.get("transcript"), s.get("llm_offset", 0))
+        new_offsets[sid] = new
+        if not any(role == "user" for role, _ in dialogue):
+            continue
+        parts.append(f"## session {sid[:8]} ({s.get('cwd', '?')})\n")
+        for role, text in dialogue:
+            cap = 4000 if role == "user" else 1500
+            if len(text) > cap:
+                text = text[:cap] + " […]"
+            parts.append(f"**{role}:** {text}\n")
+    digest = "\n".join(parts)
+    if len(digest) > DIGEST_MAX_CHARS:
+        digest = "[…earlier excerpts cut…]\n" + digest[-DIGEST_MAX_CHARS:]
+    return digest, new_offsets
+
+
+def curate():
+    with locked("curate.lock", blocking=False) as ok:
+        if not ok:
+            return
+        sync()
+        with locked("sessions.lock"):
+            sessions = load_json(SESSIONS, {})
+        digest, new_offsets = build_digest(sessions)
+        success = True
+        if digest.strip():
+            DIGEST.write_text(digest)
+            prompt = CURATOR_PROMPT.read_text().format(
+                table=TABLE, digest=DIGEST, cmd=CMD)
+            argv = ["claude", "-p", "--output-format", "text",
+                    "--allowedTools", "Read", f"Bash({CMD} event:*)"]
+            if os.environ.get("KNOWLEDGE_CURATOR_MODEL"):
+                argv += ["--model", os.environ["KNOWLEDGE_CURATOR_MODEL"]]
+            env = dict(os.environ, **{GUARD: "1"})
+            try:
+                p = subprocess.run(argv, input=prompt, text=True, capture_output=True,
+                                   cwd=STATE, env=env, timeout=900)
+                success = p.returncode == 0
+                log(f"curator rc={p.returncode}\n{p.stdout[-2000:]}\n{p.stderr[-2000:]}")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                success = False
+                log(f"curator failed: {exc}")
+        if success:
+            with locked("sessions.lock"):
+                sessions = load_json(SESSIONS, {})
+                for sid, off in new_offsets.items():
+                    if sid in sessions:
+                        sessions[sid]["llm_offset"] = off
+                save_json(SESSIONS, sessions)
+        apply()
+
+
+def log(msg):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(f"--- {now()}\n{msg}\n")
+
+
+# ---------- views ----------
+
+def context_text(rows):
+    by = {}
+    for r in sorted(rows.values(), key=lambda r: r["id"]):
+        by.setdefault(r["status"] or "unknown", []).append(r)
+    out = [CONTEXT_MARK,
+           "The user's knowledge edge (apply the gap-first rules to it):"]
+    if by.get("solid"):
+        out.append("SOLID — don't explain: " + ", ".join(r["id"] for r in by["solid"]))
+    for status, label in (("shaky", "SHAKY — one-line reminder"),
+                          ("gap", "GAP — explain briefly, mark LEARN, check at task end"),
+                          ("unknown", "UNKNOWN — treat as gap")):
+        if by.get(status):
+            out.append(label + ":")
+            out += [f"- {r['id']}" + (f" — {r['note']}" if r["note"] else "") for r in by[status]]
+    if len(out) == 2:
+        out.append("(empty — treat everything non-trivial as a gap)")
+    out.append("Concepts not listed: treat as gap.")
+    return "\n".join(out)
+
+
+def show(args):
+    rows = apply()
+    if args.context:
+        print(context_text(rows))
+    elif args.quiz:
+        for r in sorted(rows.values(), key=lambda r: (STATUS_ORDER.get(r["status"], 9), r["id"])):
+            if r["status"] != "solid":
+                print(f"{r['id']}\t{r['status']}\t{r['note']}")
+    else:
+        print(TABLE.read_text() if TABLE.exists() else "(no table yet)")
+
+
+# ---------- Claude Code hooks ----------
+
+def hook_prompt():
+    if os.environ.get(GUARD):
+        return
+    h = read_hook_input()
+    sid, path = h.get("session_id"), h.get("transcript_path")
+    if not sid or not path:
+        return
+    with locked("sessions.lock"):
+        sessions = load_json(SESSIONS, {})
+        s = sessions.setdefault(sid, {})
+        s.update(transcript=path, cwd=h.get("cwd", ""), updated=now())
+        # forget sessions whose transcript is gone
+        sessions = {k: v for k, v in sessions.items() if os.path.exists(v.get("transcript", ""))}
+        save_json(SESSIONS, sessions)
+
+
+def hook_session_start():
+    if os.environ.get(GUARD):
+        return
+    read_hook_input()
+    rows = apply()
+    print(context_text(rows))
+    sessions = load_json(SESSIONS, {})
+    if pending_bytes(sessions) >= CURATE_MIN_BYTES:
+        STATE.mkdir(parents=True, exist_ok=True)
+        with open(LOG, "a") as logf:
+            subprocess.Popen([sys.executable, os.path.realpath(__file__), "curate"],
+                             stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
+                             start_new_session=True, env=dict(os.environ, **{GUARD: "1"}))
+
+
+def git(*args, cwd=None):
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def scan_markers(path):
+    try:
+        return sorted(set(MARKER_RE.findall(Path(path).read_text(errors="replace"))))
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def hook_post_tool():
+    if os.environ.get(GUARD):
+        return
+    h = read_hook_input()
+    ti = h.get("tool_input") or {}
+    path = ti.get("file_path") or ti.get("notebook_path")
+    if not path:
+        return
+    path = os.path.abspath(os.path.join(h.get("cwd", ""), path))
+    root = git("rev-parse", "--show-toplevel", cwd=os.path.dirname(path))
+    if not root or not os.path.exists(path):
+        return
+    rel = os.path.relpath(path, root)
+    ids = scan_markers(path)
+    with locked("markers.lock"):
+        ledger = load_json(MARKERS, {})
+        files = ledger.setdefault(root, {})
+        # markers Claude itself removed vanish silently (you didn't see them)
+        if ids:
+            files[rel] = ids
+        else:
+            files.pop(rel, None)
+        if not files:
+            ledger.pop(root, None)
+        save_json(MARKERS, ledger)
+
+
+# ---------- git hooks ----------
+
+def git_pre_commit():
+    diff = git("diff", "--cached", "-U0", "--no-color", "--diff-filter=ACMR") or ""
+    hits, path, line = [], None, 0
+    for l in diff.splitlines():
+        if l.startswith("+++ "):
+            path = l[6:] if l.startswith("+++ b/") else l[4:]
+        elif l.startswith("@@"):
+            m = re.search(r"\+(\d+)", l)
+            line = int(m[1]) if m else 0
+        elif l.startswith("+"):
+            for i in MARKER_RE.findall(l):
+                hits.append(f"  {path}:{line}  LEARN({i})")
+            line += 1
+    if hits:
+        sys.stderr.write(
+            "knowledge: commit blocked. Remove these LEARN markers first:\n"
+            + "\n".join(hits)
+            + "\n(git commit --no-verify skips this check.)\n")
+        sys.exit(1)
+
+
+def git_post_commit():
+    root = git("rev-parse", "--show-toplevel")
+    if not root:
+        return
+    seen = []
+    with locked("markers.lock"):
+        ledger = load_json(MARKERS, {})
+        files = ledger.get(root, {})
+        for rel, ids in list(files.items()):
+            full = os.path.join(root, rel)
+            if not os.path.exists(full):
+                files.pop(rel)
+                continue
+            present = set(scan_markers(full))
+            seen += [i for i in ids if i not in present]
+            left = [i for i in ids if i in present]
+            if left:
+                files[rel] = left
+            else:
+                files.pop(rel)
+        if files:
+            ledger[root] = files
+        else:
+            ledger.pop(root, None)
+        save_json(MARKERS, ledger)
+    if seen:
+        append_events([{"kind": "seen", "id": i} for i in seen], "git")
+        apply()
+
+
+# ---------- CLI ----------
+
+def main():
+    ap = argparse.ArgumentParser(prog="knowledge")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ev = sub.add_parser("event")
+    ev.add_argument("kind", choices=KINDS)
+    ev.add_argument("id")
+    ev.add_argument("result", nargs="?", choices=["pass", "fail"])
+    ev.add_argument("--note")
+    ev.add_argument("--into")
+    ev.add_argument("--status", choices=list(STATUS_ORDER))
+    sh = sub.add_parser("show")
+    sh.add_argument("--quiz", action="store_true")
+    sh.add_argument("--context", action="store_true")
+    for name in ("apply", "sync", "curate", "hook-session-start", "hook-prompt",
+                 "hook-post-tool", "git-pre-commit", "git-post-commit"):
+        sub.add_parser(name)
+    a = ap.parse_args()
+
+    if a.cmd == "event":
+        if a.kind in ("check", "explain") and not a.result:
+            ap.error("check/explain need pass or fail")
+        if a.kind == "merge" and not a.into:
+            ap.error("merge needs --into")
+        n = append_events([{"kind": a.kind, "id": a.id, "result": a.result,
+                            "note": a.note, "into": a.into, "status": a.status}],
+                          "curator" if os.environ.get(GUARD) else "cli")
+        if not n:
+            ap.error(f"invalid id {a.id!r} (use area.topic.detail, lowercase)")
+        print("ok")
+    elif a.cmd == "apply":
+        apply()
+    elif a.cmd == "sync":
+        print(f"{sync()} tag events")
+    elif a.cmd == "curate":
+        curate()
+    elif a.cmd == "show":
+        show(a)
+    else:
+        try:
+            {"hook-session-start": hook_session_start, "hook-prompt": hook_prompt,
+             "hook-post-tool": hook_post_tool, "git-pre-commit": git_pre_commit,
+             "git-post-commit": git_post_commit}[a.cmd]()
+        except SystemExit:
+            raise
+        except Exception as exc:  # hooks must never break Claude Code or git
+            log(f"{a.cmd} error: {exc!r}")
+
+
+if __name__ == "__main__":
+    main()

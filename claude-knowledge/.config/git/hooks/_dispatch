@@ -1,0 +1,22 @@
+#!/bin/sh
+# Global git hooks dispatcher (core.hooksPath points here).
+# Runs the repo's own hook from .git/hooks first, so per-repo hooks keep working,
+# then the knowledge checks for pre-commit / post-commit.
+name=$(basename "$0")
+common=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+local_hook="$common/hooks/$name"
+knowledge="$HOME/.claude/knowledge/bin/knowledge"
+
+case "$name" in
+  pre-commit)
+    if [ -x "$local_hook" ]; then "$local_hook" "$@" || exit $?; fi
+    if [ -x "$knowledge" ]; then "$knowledge" git-pre-commit || exit $?; fi
+    exit 0 ;;
+  post-commit)
+    if [ -x "$local_hook" ]; then "$local_hook" "$@"; fi
+    if [ -x "$knowledge" ]; then "$knowledge" git-post-commit; fi
+    exit 0 ;;
+  *)
+    if [ -x "$local_hook" ]; then exec "$local_hook" "$@"; fi
+    exit 0 ;;
+esac
