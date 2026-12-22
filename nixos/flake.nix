@@ -32,6 +32,11 @@
       flake = false; # just user.js, consumed by modules/profiles/firefox.nix
     };
 
+    anki-mcp = {
+      url = "github:ankimcp/anki-mcp-server-addon"; # used by modules/packages/anki
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     diane = {
       url = "github:teodord25/diane";
       inputs.nixpkgs.follows = "nixpkgs";

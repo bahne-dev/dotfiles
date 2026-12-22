@@ -22,6 +22,26 @@
         "type": "github"
       }
     },
+    "anki-mcp": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797605110,
+        "narHash": "sha256-qSItl+tV0W6hv6QI+CFly8S5HbkSPtdsvN8Gho6Xxvs=",
+        "owner": "ankimcp",
+        "repo": "anki-mcp-server-addon",
+        "rev": "bebf71699d1e80b6412e24694c6fc9988f8eae9c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ankimcp",
+        "repo": "anki-mcp-server-addon",
+        "type": "github"
+      }
+    },
     "betterfox": {
       "flake": false,
       "locked": {
@@ -267,6 +287,7 @@
     "root": {
       "inputs": {
         "alejandra": "alejandra",
+        "anki-mcp": "anki-mcp",
         "betterfox": "betterfox",
         "claude-code-nix": "claude-code-nix",
         "diane": "diane",

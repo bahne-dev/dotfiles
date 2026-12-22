@@ -20,6 +20,7 @@
     ../packages/cli-qol.nix
     ../packages/tools.nix
     ../packages/hypr.nix
+    ../packages/anki
     ../packages/apps.nix
     ../packages/flake-apps.nix
     ../packages/diane.nix

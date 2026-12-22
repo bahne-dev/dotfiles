@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-shot Anki setup for Japanese, done over AnkiConnect (Nix-managed add-on,
-# see nixos/modules/packages/apps.nix). Anki must be running.
+# see nixos/modules/packages/anki). Anki must be running.
 #
 #   1. imports the Kaishi 1.5k deck
 #   2. gives it its own options preset: NEW_PER_DAY new cards, MAX_REVIEWS cap
