@@ -23,4 +23,7 @@
   environment.systemPackages = [pkgs.templ]; # from inputs.templ overlay
 
   system.stateVersion = "24.05";
+
+  virtualisation.podman.enable = true;
+  users.users.bane.extraGroups = [ "video" "render" ];
 }
