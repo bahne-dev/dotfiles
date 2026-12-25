@@ -26,4 +26,6 @@
 
   virtualisation.podman.enable = true;
   users.users.bane.extraGroups = [ "video" "render" ];
+
+  users.users.bane.linger = true;
 }
