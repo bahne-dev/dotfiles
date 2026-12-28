@@ -54,6 +54,8 @@
     steam-run
     vintagestory
     deadlock-mod-manager
+
+    claude-code
   ];
 
   services.hardware.openrgb.enable = true;
