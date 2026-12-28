@@ -53,7 +53,7 @@
     mono
     steam-run
     vintagestory
-    deadlock-mod-manager
+    # deadlock-mod-manager
 
     claude-code
   ];
