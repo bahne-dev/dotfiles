@@ -19,9 +19,6 @@
   main-user.enable = true;
   main-user.userName = "bane";
 
-  # host-only tooling
-  environment.systemPackages = [pkgs.templ]; # from inputs.templ overlay
-
   system.stateVersion = "24.05";
 
   virtualisation.podman.enable = true;

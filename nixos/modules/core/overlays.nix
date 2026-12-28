@@ -5,7 +5,6 @@
   nixpkgs.overlays = [
     inputs.ghostty.overlays.default
     inputs.rust-overlay.overlays.default
-    inputs.templ.overlays.default
     inputs.claude-code-nix.overlays.default
     inputs.anki-mcp.overlays.default
   ];
