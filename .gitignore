@@ -6,6 +6,7 @@ config/zsh/.zcompdump*
 
 # machine-local: created by scripts/sh/setup/config.sh
 config/hypr/host.conf
+config/hypr/host.lua
 
 # systemd enablement symlinks — never commit these
 config/systemd/user/*.wants/

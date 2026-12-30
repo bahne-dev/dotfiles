@@ -53,22 +53,25 @@ MON="${DISPLAY_MONITOR:-$(pick_monitor)}"
 STATE="${XDG_RUNTIME_DIR:-/tmp}/hypr-display-mode"
 
 # ── mode definitions ─────────────────────────────────────────────────────────
-# tail = everything after "MONITOR,WxH@R,"
+# tail = the remaining hl.monitor() fields, as Lua.
+#
+# hl.monitor() MERGES into the existing rule for the output, so every mode must
+# set every field — anything omitted leaks in from the previously active mode.
 #
 # comp is deliberately 8-bit: at 1080p480 forcing 10-bit can push the link into
 # DSC for no visible gain in an SDR competitive title.
 
 COMP_RES="1920x1080@480"
-COMP_TAIL="auto,1,cm,srgb,vrr,2"
+COMP_TAIL='position="auto", scale=1, bitdepth=8, cm="srgb", sdrbrightness=1.0, sdrsaturation=1.0, vrr=2'
 
 DESKTOP_RES="3840x2160@240"
-DESKTOP_TAIL="auto,2,bitdepth,10,cm,srgb,vrr,0"
+DESKTOP_TAIL='position="auto", scale=2, bitdepth=10, cm="srgb", sdrbrightness=1.0, sdrsaturation=1.0, vrr=0'
 
 CINEMA_RES="3840x2160@240"
-CINEMA_TAIL="auto,2,bitdepth,10,cm,hdr,sdrbrightness,1.2,sdrsaturation,0.98,vrr,2"
+CINEMA_TAIL='position="auto", scale=2, bitdepth=10, cm="hdr", sdrbrightness=1.2, sdrsaturation=0.98, vrr=2'
 
 FILM_RES="3840x2160@240"
-FILM_TAIL="auto,2,bitdepth,10,cm,hdr,sdrbrightness,1.2,sdrsaturation,0.98,vrr,0"
+FILM_TAIL='position="auto", scale=2, bitdepth=10, cm="hdr", sdrbrightness=1.2, sdrsaturation=0.98, vrr=0'
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -134,7 +137,10 @@ do_reprobe() {
 }
 
 set_mode() { # $1 = WxH@R, $2 = tail  — no guard, just do it
-    hyprctl keyword monitor "$MON,$1,$2" >/dev/null
+    local out
+    # hyprctl exits 0 even when the Lua fails, so check the reply
+    out="$(hyprctl eval "hl.monitor({ output=\"$MON\", disabled=false, mode=\"$1\", $2 })")" || true
+    [[ "$out" == ok ]] || warn "hyprctl rejected $1: $out"
     sleep 0.4
 }
 
@@ -150,9 +156,9 @@ Advertised: $(list_modes)"
 
     # 1st escalation: DPMS cycle, which forces a fresh modeset
     warn "stale mode list — cycling DPMS"
-    hyprctl dispatch dpms off "$MON" >/dev/null || true
+    hyprctl dispatch "hl.dsp.dpms({ action=\"off\", monitor=\"$MON\" })" >/dev/null || true
     sleep 1
-    hyprctl dispatch dpms on "$MON" >/dev/null || true
+    hyprctl dispatch "hl.dsp.dpms({ action=\"on\", monitor=\"$MON\" })" >/dev/null || true
     sleep 1
     set_mode "$2" "$3"
     [[ "$(active_wh)" == "$want_wh" ]] && { echo "$1" >"$STATE"; note "$1 — $(active_res)"; return; }

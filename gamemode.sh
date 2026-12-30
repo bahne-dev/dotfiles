@@ -41,9 +41,9 @@
 #      1080p240 surface hands those watts back to the thing rendering frames.
 #      The dGPU also stops scanning out a 4K surface it was downscaling anyway.
 #
-#      Restore is via `hyprctl reload` by default — it re-reads hyprland.conf,
+#      Restore is via `hyprctl reload` by default — it re-reads hyprland.lua,
 #      which is the actual source of truth, so nothing can drift. Caveat: reload
-#      also clears OTHER runtime `hyprctl keyword` changes, notably your
+#      also clears OTHER runtime `hyprctl eval` changes, notably your
 #      SUPER+M red screen shader. If that matters, set HYPR_RESTORE=keyword to
 #      replay the exact monitor lines captured at entry instead; that path is
 #      surgical but cannot restore per-monitor bitdepth/cm/vrr settings, since
@@ -176,10 +176,10 @@ MONITOR_SWITCH=1        # 0 disables the whole display subsystem
 GAME_MONITOR=DP-3       # the one that stays on (ASUS XG32UCWMG)
 GAME_MODE_LINE="1920x1080@240,0x0,1"
                         # appended to GAME_MONITOR. Matches the commented line
-                        #   already in your hyprland.conf, so this is the config
+                        #   already in your hyprland.lua, so this is the config
                         #   you had, just applied on demand.
 HYPR_RESTORE="${HYPR_RESTORE:-reload}"
-                        # reload  = `hyprctl reload`, exact w.r.t. hyprland.conf,
+                        # reload  = `hyprctl reload`, exact w.r.t. hyprland.lua,
                         #           but clears runtime keywords (red shader).
                         # keyword = replay captured monitor lines, keeps runtime
                         #           keywords, loses exotic monitor attributes.
@@ -461,11 +461,26 @@ restore_platform_profile() {
 # HYPRLAND_INSTANCE_SIGNATURE and the user's XDG_RUNTIME_DIR socket.
 hypr_alive() { command -v hyprctl >/dev/null 2>&1 && hyprctl version >/dev/null 2>&1; }
 
+# apply one "name,mode,pos,scale[,transform,N]" or "name,disable" line.
+# `hyprctl keyword` is gone with the Lua config; hl.monitor() replaces it. It
+# merges into the existing rule, hence the explicit disabled=false/transform.
+# hyprctl exits 0 even when the Lua fails, so the reply is what gets checked.
+hypr_monitor() {
+  local name mode pos scale tkey transform lua
+  IFS=, read -r name mode pos scale tkey transform <<<"$1"
+  if [[ "$mode" == disable ]]; then
+    lua="hl.monitor({ output=\"$name\", disabled=true })"
+  else
+    lua="hl.monitor({ output=\"$name\", disabled=false, mode=\"$mode\", position=\"$pos\", scale=$scale, transform=${transform:-0} })"
+  fi
+  [[ "$(hyprctl eval "$lua" 2>/dev/null)" == ok ]]
+}
+
 # List monitor names, one per line.
 # Do NOT grep '"name"' out of the JSON: each monitor object also contains nested
 # activeWorkspace/specialWorkspace objects that have their own "name" key, so a
 # naive grep returns workspace names ("1", "") as if they were outputs and you
-# end up issuing `hyprctl keyword monitor 1,disable`. Use jq (structural), and
+# end up disabling a monitor called "1". Use jq (structural), and
 # fall back to the plain-text form, whose lines begin "Monitor <name> (ID n):".
 hypr_monitor_names() {
   if command -v jq >/dev/null 2>&1; then
@@ -474,7 +489,7 @@ hypr_monitor_names() {
   hyprctl monitors all 2>/dev/null | sed -n 's/^Monitor \([^ ]*\) (ID .*/\1/p'
 }
 
-# capture current monitor lines in hyprland.conf syntax (for HYPR_RESTORE=keyword)
+# capture current monitor lines in "name,mode,pos,scale" form (for HYPR_RESTORE=keyword)
 hypr_capture_monitors() {
   command -v jq >/dev/null 2>&1 || return 1
   hyprctl -j monitors all 2>/dev/null | jq -r '
@@ -498,13 +513,13 @@ monitors_game() {
   # Bring the keeper up FIRST. Disabling every other head before the survivor is
   # confirmed alive is how you end up with zero outputs and a session you can
   # only recover blind.
-  if ! hyprctl keyword monitor "$GAME_MONITOR,$GAME_MODE_LINE" >/dev/null 2>&1; then
+  if ! hypr_monitor "$GAME_MONITOR,$GAME_MODE_LINE" >/dev/null 2>&1; then
     echo "  ⚠  display: '$GAME_MONITOR,$GAME_MODE_LINE' was rejected — leaving all monitors alone."
     return 0
   fi
   for n in $names; do
     [[ "$n" == "$GAME_MONITOR" ]] && continue
-    hyprctl keyword monitor "$n,disable" >/dev/null 2>&1 && applied=$(( applied + 1 ))
+    hypr_monitor "$n,disable" >/dev/null 2>&1 && applied=$(( applied + 1 ))
   done
   # NB: $applied counts every non-keeper head we asserted 'disable' on, including
   # any that were already off. Re-disabling is a no-op, so the loop is
@@ -522,16 +537,16 @@ monitors_restore() {
     # through a zero-output state.
     while IFS= read -r line; do
       [[ "$line" == *,disable ]] && continue
-      hyprctl keyword monitor "$line" >/dev/null 2>&1
+      hypr_monitor "$line" >/dev/null 2>&1
     done < <(tr ';' '\n' <<<"$HYPR_MONS")
     while IFS= read -r line; do
       [[ "$line" == *,disable ]] || continue
-      hyprctl keyword monitor "$line" >/dev/null 2>&1
+      hypr_monitor "$line" >/dev/null 2>&1
     done < <(tr ';' '\n' <<<"$HYPR_MONS")
     echo "  display: monitors replayed from captured state (runtime keywords kept)"
   else
     hyprctl reload >/dev/null 2>&1 \
-      && echo "  display: hyprctl reload — monitors back per hyprland.conf (runtime keywords cleared)" \
+      && echo "  display: hyprctl reload — monitors back per hyprland.lua (runtime keywords cleared)" \
       || echo "  ⚠  display: hyprctl reload failed; run it yourself to get your monitors back."
   fi
 }

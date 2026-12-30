@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hypr-status.sh — expose Hyprland's per-monitor render state to MangoHud.
 #
-# Started by exec-once in hosts/gaming.conf (so it inherits
+# Started on hyprland.start in hosts/gaming.lua (so it inherits
 # HYPRLAND_INSTANCE_SIGNATURE — a systemd user unit wouldn't have it).
 #
 # Writes:

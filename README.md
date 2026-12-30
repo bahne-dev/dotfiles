@@ -16,7 +16,7 @@ NixOS system config + app configs for two hosts:
 - `nixos/modules/packages/` — package sets
 - `config/` — app configs, stowed into `~/.config` (see `.stowrc`)
 - `config/hypr/hosts/` — per-host Hyprland config; `setup/config.sh`
-  links the right one to `~/.config/hypr/host.conf`
+  links the right one to `~/.config/hypr/host.lua`
 - `scripts/`, `services/`, `fonts/`, `wallpapers/` — what it says
 
 ## Setup
