@@ -86,11 +86,11 @@ hl.window_rule({
 -- NOTE: wlsunset is a systemd user service (nixos/modules/profiles/desktop.nix)
 -- — don't also start it here.
 hl.on("hyprland.start", function()
-    hl.exec_cmd("swww-daemon")
-    hl.exec_cmd("sleep 0.5 && swww img ~/dotfiles/wallpapers/gods-in-his-heaven-oled.png")
+    hl.exec_cmd("awww-daemon")
+    -- wait (max 5s) for the daemon's socket instead of guessing a delay
+    hl.exec_cmd("for i in $(seq 50); do awww query >/dev/null 2>&1 && break; sleep 0.1; done; awww img ~/dotfiles/wallpapers/gods-in-his-heaven-oled.png")
     hl.exec_cmd("ironbar")
     hl.exec_cmd("mako")
-    hl.exec_cmd("kwalletd6")
 end)
 
 -- ── Binds ────────────────────────────────────────────────────────────────────

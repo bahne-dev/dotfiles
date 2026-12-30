@@ -7,7 +7,7 @@
     mako # notification daemon (config/mako/config)
     fastfetch
     ironbar
-    swww
+    awww # wallpaper daemon (formerly swww)
     bibata-cursors
     playerctl # media keys (hyprland binds)
     brightnessctl # brightness keys (laptop)
